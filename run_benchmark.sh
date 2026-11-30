@@ -42,7 +42,8 @@ PLAN="${OUT}/metadata/plan.csv"
 # Conexión SSH reutilizable (evita renegociar en cada comando)
 SSH_OPTS=(-o ControlMaster=auto -o ControlPath="/tmp/ssh-dds-%r@%h:%p" -o ControlPersist=15m
           -o ServerAliveInterval=30 -o BatchMode=yes)
-pi() { ssh "${SSH_OPTS[@]}" "${PI_USER}@${PI_IP}" "$@"; }
+# -n: ssh no debe leer la entrada estándar (si no, consume el plan de corridas)
+pi() { ssh -n "${SSH_OPTS[@]}" "${PI_USER}@${PI_IP}" "$@"; }
 
 MOUNT_PC=(-v "${RAIZ}/security:/app/security:ro" -e "DDS_INTERFACE_IP=${PC_IP}")
 MOUNT_PI="-v ${DIR_PI}/security:/app/security:ro -e DDS_INTERFACE_IP=${PI_IP}"
@@ -52,7 +53,7 @@ fail() { printf '\n[ERROR] %s\n' "$*" >&2; exit 1; }
 
 limpiar() {
     docker rm -f dds_subscriber >/dev/null 2>&1 || true
-    pi "docker rm -f pi_publisher >/dev/null 2>&1; pkill -f monitor_recursos.py >/dev/null 2>&1" || true
+    pi "docker rm -f pi_publisher >/dev/null 2>&1; pkill -f [m]onitor_recursos.py >/dev/null 2>&1" || true
 }
 trap 'echo; log "Interrumpido. Limpiando contenedores..."; limpiar; exit 130' INT TERM
 
@@ -173,7 +174,8 @@ sleep "$ENFRIAMIENTO_S"
 # 5. Corridas
 # ------------------------------------------------------------------------------
 N=0
-while IFS=, read -r ESC PL REP; do
+# El plan se lee por el descriptor 3 para que ningún comando del bucle lo consuma
+while IFS=, read -r ESC PL REP <&3; do
     N=$((N + 1))
     NOMBRE="${ESC}_${PL}B_run${REP}"
     CSV_LAT="${OUT}/latencia/Latencia_${NOMBRE}.csv"
@@ -195,12 +197,12 @@ while IFS=, read -r ESC PL REP; do
     PTP_LINEA=$(pi "grep -v '^#' ${DIR_PI}/ptp/logs/ptp4l_slave_actual.log 2>/dev/null | tail -n1" | tr ',' ';' | tr -d '\r')
 
     # a) Monitor de recursos en la Pi (núcleo separado)
-    pi "cd ${DIR_PI} && nohup taskset -c ${MONITOR_CORE} python3 monitor_recursos.py pi_publisher ${REC_PI} ${MONITOR_INTERVALO} ${CPU_CORE} >/dev/null 2>&1 &"
+    pi "cd ${DIR_PI} && nohup taskset -c ${MONITOR_CORE} python3 monitor_recursos.py pi_publisher ${REC_PI} ${MONITOR_INTERVALO} ${CPU_CORE} </dev/null >/dev/null 2>&1 &"
 
     # b) Suscriptor en el PC
     docker run --rm --name dds_subscriber --cpuset-cpus="$CPU_CORE" --net=host --ipc=host \
         "${MOUNT_PC[@]}" -w /app "$IMAGEN" \
-        ./build/payload subscriber "$ESC" "$MENSAJES" "$TIMEOUT_SUB_S" > "$CSV_LAT" 2>"${CSV_LAT%.csv}.err" &
+        ./build/payload subscriber "$ESC" "$MENSAJES" "$TIMEOUT_SUB_S" < /dev/null > "$CSV_LAT" 2>"${CSV_LAT%.csv}.err" &
     SUB_PID=$!
     sleep 2
 
@@ -223,7 +225,7 @@ while IFS=, read -r ESC PL REP; do
     FIN=$EPOCHREALTIME
 
     # e) Detener monitor y traer su CSV
-    pi "pkill -f 'monitor_recursos.py pi_publisher' >/dev/null 2>&1" || true
+    pi "pkill -f '[m]onitor_recursos.py pi_publisher' >/dev/null 2>&1" || true
     sleep 1
     scp -q "${SSH_OPTS[@]}" "${PI_USER}@${PI_IP}:${REC_PI}" "$CSV_REC" 2>/dev/null || log "   AVISO: no se pudo copiar el CSV de recursos."
 
@@ -242,7 +244,7 @@ while IFS=, read -r ESC PL REP; do
 
     # g) Enfriamiento
     sleep "$ENFRIAMIENTO_S"
-done < "$PLAN"
+done 3< "$PLAN"
 
 # ------------------------------------------------------------------------------
 # 6. Cierre: registros PTP y respaldo

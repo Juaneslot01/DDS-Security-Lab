@@ -2,7 +2,7 @@
 
 Esta guía lleva el laboratorio desde cero (Raspberry Pi con Ubuntu Server recién instalado y un PC con Linux) hasta tener la campaña completa medida y respaldada. Los comandos del PC están escritos para **Omarchy** (basado en Arch Linux: `pacman`, `systemd-networkd`/`iwd`, firewall `ufw` activo por defecto).
 
-**Topología:** la Raspberry Pi 4 es el **publicador** y el PC es el **suscriptor**. Ambos se conectan con un cable Ethernet directo (`PC 10.0.0.1 <-> Pi 10.0.0.2`). Durante la instalación, cada equipo usa su Wi-Fi para tener internet; durante las mediciones el Wi-Fi se apaga.
+**Topología:** la Raspberry Pi 4 es el **publicador** y el PC es el **suscriptor**. Ambos se conectan con un cable Ethernet directo (`PC 10.0.0.1 <-> Pi 10.0.0.2`). La Pi no necesita Wi-Fi: durante la instalación el PC le comparte su internet por ese mismo cable. Durante las mediciones el Wi-Fi del PC se apaga.
 
 Convenciones:
 - Los bloques marcados **[PC]** se ejecutan en el PC y los marcados **[Pi]** en la Raspberry Pi (por SSH desde el PC, una vez configurado).
@@ -14,40 +14,68 @@ Convenciones:
 
 - Usa la fuente de alimentación oficial de la Pi 4 (5,1 V / 3 A). Con una fuente débil la Pi reduce su frecuencia por bajo voltaje y eso altera las mediciones.
 - Pon disipador (y ventilador si tienes) a la Pi. El análisis registra temperatura y frecuencia, pero es mejor evitar el throttling.
-- Ten a mano el nombre y la contraseña de tu red Wi-Fi.
+- El PC necesita internet por Wi-Fi mientras haces la instalación.
 
 ---
 
-## 1. Primer acceso a la Raspberry Pi
+## 1. Red del PC (Omarchy con NetworkManager)
 
-Necesitas entrar a la Pi una primera vez para configurar su red. Hay dos formas.
+El puerto Ethernet del PC tendrá la IP fija `10.0.0.1` en modo **compartido**: NetworkManager le entrega una IP a la Pi (DHCP) y le comparte el internet del Wi-Fi (NAT) por el cable. En los comandos, `enp42s0` es la interfaz Ethernet y `wlp41s0` la Wi-Fi; compruébalo con `ip -br link`.
 
-### Opción A: monitor y teclado (la más sencilla)
+**[PC]**
 
-1. Conecta monitor (micro-HDMI) y teclado a la Pi y enciéndela.
-2. Inicia sesión. Si no configuraste usuario en Raspberry Pi Imager, el usuario es `ubuntu` y la contraseña `ubuntu`; el sistema te pedirá cambiarla en el primer inicio.
-3. Sigue con la sección 2 directamente en la Pi.
-
-### Opción B: sin monitor, por el router
-
-1. Conecta la Pi al router con un cable Ethernet y enciéndela. Espera 2 minutos.
-2. **[PC]** Busca la IP de la Pi. Puedes verla en la página de administración del router (lista de dispositivos conectados) o escanear la red:
+1. El modo compartido necesita `dnsmasq`:
    ```bash
-   sudo apt install -y nmap
-   ip -br addr                     # mira la IP de tu PC, por ejemplo 192.168.1.37/24
-   sudo nmap -sn 192.168.1.0/24    # usa tu red; busca "Raspberry Pi" en el resultado
+   sudo pacman -S --needed dnsmasq
    ```
+2. Crea la conexión del laboratorio. Queda con `autoconnect no` a propósito: como reparte IPs, no debe activarse sola si algún día conectas ese puerto al router de tu casa.
+   ```bash
+   sudo nmcli con add type ethernet ifname enp42s0 con-name lab-dds \
+        ipv4.method shared ipv4.addresses 10.0.0.1/24 \
+        ipv6.method disabled connection.autoconnect no
+   ```
+3. **Firewall.** Omarchy trae `ufw` activo y bloquea todo lo que entra salvo SSH. Permite el tráfico que llega por el puerto Ethernet (DHCP, PTP en UDP 319/320 y DDS en UDP 7400 en adelante) y el reenvío de la Pi hacia internet por el Wi-Fi:
+   ```bash
+   sudo ufw allow in on enp42s0
+   sudo ufw route allow in on enp42s0 out on wlp41s0
+   sudo ufw status
+   ```
+   Las reglas solo afectan al puerto Ethernet.
+4. Desconecta el cable del router (si estaba ahí), conéctalo entre el PC y la Pi, y activa la conexión:
+   ```bash
+   sudo nmcli con up lab-dds
+   ip -br addr show enp42s0        # debe mostrar 10.0.0.1/24
+   ```
+   Cada vez que reinicies el PC, vuelve a ejecutar `sudo nmcli con up lab-dds`.
+
+---
+
+## 2. Primer acceso a la Raspberry Pi por el cable
+
+1. Conecta el cable entre el PC y la Pi y enciende la Pi. Espera 2 o 3 minutos (el primer arranque de Ubuntu Server tarda).
+2. **[PC]** Busca la IP que el PC le dio a la Pi (estará en la red `10.0.0.x`):
+   ```bash
+   cat /var/lib/NetworkManager/dnsmasq-enp42s0.leases   # la Pi aparece con su IP y nombre
+   ip neigh show dev enp42s0                            # alternativa
+   ```
+   Si no aparece, instala `nmap` (`sudo pacman -S nmap`) y ejecuta `sudo nmap -sn 10.0.0.0/24`.
 3. **[PC]** Conéctate (reemplaza la IP):
    ```bash
-   ssh ubuntu@192.168.1.50
+   ssh ubuntu@10.0.0.XX
    ```
-   Acepta la huella con `yes`. Si es el primer inicio, te pedirá cambiar la contraseña y cerrará la sesión; vuelve a conectarte.
+   Acepta la huella con `yes`. Si no configuraste usuario en Raspberry Pi Imager, el usuario es `ubuntu` y la contraseña `ubuntu`; te pedirá cambiarla y cerrará la sesión, así que vuelve a conectarte.
+4. **[Pi]** Comprueba que tiene internet a través del PC:
+   ```bash
+   ping -c 3 google.com
+   ```
+
+Si no logras verla por el cable, conecta un monitor (micro-HDMI) y un teclado a la Pi, inicia sesión ahí y continúa con la sección 3.
 
 ---
 
-## 2. Red de la Raspberry Pi
+## 3. IP fija en la Raspberry Pi
 
-Se configuran dos interfaces: `wlan0` (Wi-Fi, para internet durante la instalación) y `eth0` (IP fija `10.0.0.2`, para el enlace directo con el PC).
+Para las mediciones la Pi debe tener siempre la misma IP (`10.0.0.2`) y seguir saliendo a internet a través del PC.
 
 **[Pi]**
 
@@ -55,80 +83,29 @@ Se configuran dos interfaces: `wlan0` (Wi-Fi, para internet durante la instalaci
    ```bash
    echo 'network: {config: disabled}' | sudo tee /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg
    ```
-2. Crea el archivo de red (cambia `MI_WIFI` y `MI_CLAVE`):
+2. Crea el archivo de red:
    ```bash
-   sudo nano /etc/netplan/60-lab.yaml
-   ```
-   Contenido (respeta los espacios, YAML no admite tabulaciones):
-   ```yaml
+   sudo tee /etc/netplan/60-lab.yaml > /dev/null <<'CFG'
    network:
      version: 2
      ethernets:
        eth0:
          dhcp4: false
          addresses: [10.0.0.2/24]
-     wifis:
-       wlan0:
-         dhcp4: true
-         access-points:
-           "MI_WIFI":
-             password: "MI_CLAVE"
-   ```
-3. Aplica:
-   ```bash
+         routes:
+           - to: default
+             via: 10.0.0.1
+         nameservers:
+           addresses: [1.1.1.1, 8.8.8.8]
+   CFG
    sudo chmod 600 /etc/netplan/*.yaml
    sudo netplan apply
-   ip -br addr          # eth0 debe mostrar 10.0.0.2/24 y wlan0 una IP de tu red
-   ping -c 3 google.com # prueba de internet por Wi-Fi
    ```
-   Si llegaste por la **Opción B**, al aplicar se corta la sesión SSH (eth0 deja de usar el router). Desconecta el cable del router y conéctalo directo al PC; seguirás por la sección 3.
-
----
-
-## 3. Red del PC (Omarchy)
-
-**[PC]**
-
-1. Identifica la interfaz Ethernet del PC (suele llamarse `enp...` o `eno...`):
+   La sesión SSH se corta porque la Pi cambió de IP. Es lo esperado.
+3. **[PC]** Vuelve a entrar con la IP definitiva y comprueba internet:
    ```bash
-   ip -br link
-   ```
-2. Revisa qué gestor de red usa tu instalación:
-   ```bash
-   systemctl is-active systemd-networkd NetworkManager
-   ```
-3. **Si `systemd-networkd` está `active`** (lo habitual en Omarchy), crea un archivo con IP fija para esa interfaz (reemplaza `enp0s31f6`). El prefijo `10-` hace que tenga prioridad sobre la configuración cableada por defecto:
-   ```bash
-   sudo tee /etc/systemd/network/10-lab-dds.network > /dev/null <<'CFG'
-   [Match]
-   Name=enp0s31f6
-
-   [Network]
-   Address=10.0.0.1/24
-   LinkLocalAddressing=no
-   IPv6AcceptRA=no
-
-   [Link]
-   RequiredForOnline=no
-   CFG
-   sudo systemctl restart systemd-networkd
-   ```
-   **Si en cambio `NetworkManager` está `active`**:
-   ```bash
-   sudo nmcli con add type ethernet ifname enp0s31f6 con-name lab-dds \
-        ipv4.method manual ipv4.addresses 10.0.0.1/24 ipv6.method disabled
-   sudo nmcli con up lab-dds
-   ```
-4. **Firewall.** Omarchy trae `ufw` activo y bloquea todo el tráfico entrante salvo SSH. Hay que permitir el tráfico que llega desde la Pi por el cable (PTP usa UDP 319/320 y DDS usa UDP 7400 en adelante):
-   ```bash
-   sudo ufw allow in on enp0s31f6 from 10.0.0.0/24
-   sudo ufw status
-   ```
-   La regla solo abre esa interfaz y esa red, así que no expone el PC en tu Wi-Fi.
-5. Conecta el cable directo entre el PC y la Pi, y prueba:
-   ```bash
-   ip -br addr show enp0s31f6     # debe mostrar 10.0.0.1/24
-   ping -c 3 10.0.0.2
+   ssh ubuntu@10.0.0.2
+   ping -c 3 google.com
    ```
 
 ---
@@ -172,7 +149,7 @@ sudo reboot
 ### [PC] (Omarchy / Arch)
 ```bash
 sudo pacman -Syu
-sudo pacman -S --needed git docker docker-buildx linuxptp ethtool rsync openssl python tmux openssh
+sudo pacman -S --needed git docker docker-buildx linuxptp ethtool rsync openssl python tmux openssh cpupower
 sudo systemctl enable --now docker
 sudo usermod -aG docker $USER
 ```
@@ -231,16 +208,17 @@ Cada vez que hagas `git pull` con cambios en el código C++, vuelve a construir 
 
 Hazlo cada vez que enciendas los equipos (los cambios no son permanentes).
 
-1. **[PC]** y **[Pi]**:
+1. **[PC]** y **[Pi]** (el argumento es la interfaz del cable directo):
    ```bash
    cd ~/DDS-Security-Lab
-   sudo ./scripts/preparar_host.sh
+   sudo ./scripts/preparar_host.sh enp42s0     # en el PC
+   sudo ./scripts/preparar_host.sh eth0        # en la Pi
    ```
-   Desactiva NTP (para que no compita con PTP), fija el gobernador de CPU en `performance` y detiene tareas en segundo plano.
+   Desactiva NTP (para que no compita con PTP), fija el gobernador de CPU en `performance`, detiene tareas en segundo plano, desactiva los estados de reposo profundo de la CPU (C2/C3) y, en la tarjeta de red, el ahorro de energía (EEE) y la agrupación de interrupciones. En el PC necesita `cpupower` (`sudo pacman -S cpupower`).
 
 2. **[PC]** Arranca el reloj maestro PTP (usa tu interfaz):
    ```bash
-   sudo ./ptp/iniciar_ptp.sh master enp0s31f6
+   sudo ./ptp/iniciar_ptp.sh master enp42s0
    ```
 
 3. **[Pi]** Arranca el esclavo PTP:
@@ -252,17 +230,13 @@ Hazlo cada vez que enciendas los equipos (los cambios no son permanentes).
    ```bash
    ./ptp/estado_ptp.sh
    ```
-   Debe mostrar `rms medio` del orden de unos pocos microsegundos y mantenerse estable. La Pi 4 no tiene timestamping por hardware, así que la sincronización es por software (lo dice la sección `#` al inicio del registro, con la salida de `ethtool -T`). Ese valor de rms es la precisión que se reporta en la tesis.
+   Espera unos 5 minutos y revisa la ventana completa con `./ptp/estado_ptp.sh 300`. Con los ajustes del paso 1, el `rms medio` debe quedar en unos pocos microsegundos (en las pruebas iniciales: ~4 µs) y el `delay` estable. La Pi 4 no tiene timestamping por hardware, así que la sincronización es por software (lo dice la sección `#` al inicio del registro, con la salida de `ethtool -T`). Ese valor de rms es la precisión que se reporta en la tesis.
 
-5. **[Pi]** Apaga el Wi-Fi (la sesión SSH sigue por el cable):
+5. **[PC]** Apaga el Wi-Fi del PC 
    ```bash
-   sudo ip link set wlan0 down
+   sudo ip link set wlp41s0 down
    ```
-   **[PC]** Apaga también el Wi-Fi del PC (reemplaza `wlan0` por el nombre que muestre `ip -br link`):
-   ```bash
-   sudo ip link set wlan0 down
-   ```
-   Para volver a encenderlo al terminar: `sudo ip link set wlan0 up`.
+   Para volver a encenderlo al terminar: `sudo ip link set wlp41s0 up`.
 
 ---
 
@@ -305,7 +279,7 @@ Si se interrumpe (corte de luz, error), repite la preparación del paso 8 y vuel
 ## 11. Al terminar
 
 1. El script crea `resultados/campana2_<fecha>.tar.gz`. **Súbelo de inmediato a la nube** (Drive, OneDrive) y guarda otra copia fuera del PC.
-2. **[Pi]** Vuelve a encender el Wi-Fi si lo necesitas: `sudo ip link set wlan0 up`.
+2. **[PC]** Vuelve a encender el Wi-Fi: `sudo ip link set wlp41s0 up`.
 3. **[PC]** Análisis:
    ```bash
    python3 -m venv venv
@@ -327,7 +301,8 @@ Para el profesor: la carpeta `resultados/campana2/` contiene los CSV de latencia
 | `ssh` pide contraseña o el script dice "No hay conexión SSH" | Falta la llave | `ssh-copy-id ubuntu@10.0.0.2` |
 | El suscriptor no recibe nada en `auth`/`encrypt`/`access` | CAs distintas en PC y Pi | `./scripts/sincronizar_seguridad.sh` |
 | Error de OpenSSL al leer `*_key.pem` | El UID del usuario del host no es 1000 | Comprobar con `id -u`; en ese caso, avisar para ajustar los `docker run` |
-| `estado_ptp.sh` no muestra rms | ptp4l aún no se enganchó o `ufw` del PC bloquea UDP 319/320 | Esperar 1 min; revisar la regla `ufw` del paso 3.4 |
-| La prueba corta da `sin_datos` o el suscriptor nunca hace match | `ufw` del PC bloquea el tráfico DDS | Revisar la regla `ufw` del paso 3.4 (`sudo ufw status`) |
+| `estado_ptp.sh` no muestra rms | ptp4l aún no se enganchó o `ufw` del PC bloquea UDP 319/320 | Esperar 1 min; revisar las reglas `ufw` del paso 1.3 |
+| La prueba corta da `sin_datos` o el suscriptor nunca hace match | `ufw` del PC bloquea el tráfico DDS | Revisar las reglas `ufw` del paso 1.3 (`sudo ufw status`) |
 | Latencias negativas | Relojes desincronizados | Revisar NTP desactivado y ptp4l en ambos (paso 8) |
+| La Pi no tiene internet durante la instalación | El Wi-Fi del PC está apagado o falta la regla `ufw route` | Encender el Wi-Fi del PC y revisar el paso 1.3; como alternativa, conectar la Pi un momento al router |
 | `dmesg` muestra "Undervoltage detected" | Fuente insuficiente | Cambiar a la fuente oficial y repetir las corridas afectadas |
