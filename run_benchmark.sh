@@ -197,7 +197,9 @@ while IFS=, read -r ESC PL REP <&3; do
     PTP_LINEA=$(pi "grep -v '^#' ${DIR_PI}/ptp/logs/ptp4l_slave_actual.log 2>/dev/null | tail -n1" | tr ',' ';' | tr -d '\r')
 
     # a) Monitor de recursos en la Pi (núcleo separado)
-    pi "cd ${DIR_PI} && nohup taskset -c ${MONITOR_CORE} python3 monitor_recursos.py pi_publisher ${REC_PI} ${MONITOR_INTERVALO} ${CPU_CORE} </dev/null >/dev/null 2>&1 &"
+    # Solo el monitor va a segundo plano (no la lista "cd && ..."), en su propia sesión,
+    # para que el ssh vuelva de inmediato y no quede esperando a que el monitor termine
+    pi "cd ${DIR_PI} && (setsid nohup taskset -c ${MONITOR_CORE} python3 monitor_recursos.py pi_publisher ${REC_PI} ${MONITOR_INTERVALO} ${CPU_CORE} </dev/null >/dev/null 2>&1 &)"
 
     # b) Suscriptor en el PC
     docker run --rm --name dds_subscriber --cpuset-cpus="$CPU_CORE" --net=host --ipc=host \
