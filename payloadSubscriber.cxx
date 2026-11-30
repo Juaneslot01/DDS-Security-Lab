@@ -28,6 +28,7 @@
 #include "payloadSubscriber.h"
 #include "payloadPubSubTypes.h"
 #include "security/SecurityConfig.h"
+#include "network/NetworkConfig.h"
 
 #include <chrono>
 #include <stdexcept>
@@ -68,6 +69,9 @@ bool payloadSubscriber::init(const std::string& escenario)
     //CREATE THE PARTICIPANT
     DomainParticipantQos pqos;
     pqos.name("PayloadSubscriber");
+
+    // Restringir el tráfico a la interfaz del enlace directo (DDS_INTERFACE_IP)
+    network::configure_interface(pqos);
 
     // ── Seguridad DDS-Security ─────────────────────────────────────────────────
     // Inyecta los plugins PKI-DH, Access-Permissions y (si aplica) AES-GCM-GMAC
@@ -152,42 +156,69 @@ void payloadSubscriber::SubListener::on_data_available(
     Payload st;
     SampleInfo info;
 
-    if (reader->take_next_sample(&st, &info) == ReturnCode_t::RETCODE_OK)
+    // Se vacía la cola completa: si llegan varias muestras antes de que se
+    // atienda la retrollamada, todas se procesan (antes solo se tomaba una).
+    while (reader->take_next_sample(&st, &info) == ReturnCode_t::RETCODE_OK)
     {
         if (info.valid_data)
         {
+            // Marca de recepción. En Linux (libstdc++), high_resolution_clock es
+            // un alias de system_clock (CLOCK_REALTIME), el mismo reloj que
+            // disciplina PTP en el host; el contenedor comparte el reloj del host.
             auto now = std::chrono::high_resolution_clock::now();
-            uint64_t timestamp_rx = std::chrono::time_point_cast<std::chrono::microseconds>(now).time_since_epoch().count();
+            int64_t timestamp_rx = std::chrono::time_point_cast<std::chrono::microseconds>(now)
+                    .time_since_epoch().count();
+            int64_t timestamp_tx = static_cast<int64_t>(st.timestamp_tx());
 
-            // Cálculo de latencia: Tiempo de Recepción - Tiempo de Envío (TX)
-            uint64_t latency_us = timestamp_rx - st.timestamp_tx();
+            // Latencia con signo: si los relojes no están bien sincronizados el
+            // resultado puede ser negativo, y debe quedar registrado (no ocultarse).
+            int64_t latency_us = timestamp_rx - timestamp_tx;
 
-            // Salida limpia para tu CSV: SeqNum, PayloadSize, Latency(us)
-            std::cout << st.sequence_number() << "," << st.data().size() << "," << latency_us << std::endl;
+            // CSV: SeqNum,PayloadBytes,Tx_us,Rx_us,Latency_us
+            std::cout << st.sequence_number() << ","
+                      << st.data().size() << ","
+                      << timestamp_tx << ","
+                      << timestamp_rx << ","
+                      << latency_us << std::endl;
 
             samples++;
         }
     }
 }
 
-void payloadSubscriber::run()
+void payloadSubscriber::run(uint32_t expected, uint32_t idle_timeout_s)
 {
-    // CSV header — must be the very first line on stdout
-    std::cout << "SeqNum,PayloadBytes,Latency_us" << std::endl;
+    // Encabezado CSV: debe ser la primera línea de stdout
+    std::cout << "SeqNum,PayloadBytes,Tx_us,Rx_us,Latency_us" << std::endl;
 
-    // Definimos el límite según tu script (1000 calentamiento + 10000 medición)
-    uint32_t n_muestras = 11000;
+    std::cerr << "[Subscriber] Esperando " << expected << " muestras "
+              << "(fin por inactividad: " << idle_timeout_s << " s)..." << std::endl;
 
-    std::cerr << "[Subscriber] Listo. Escuchando en 'payloadTopic'..." << std::endl;
-    std::cerr << "[Subscriber] Esperando " << n_muestras << " muestras para cerrar..." << std::endl;
-    std::cerr << "[Subscriber] Salida CSV -> SeqNum,PayloadBytes,Latency_us" << std::endl;
+    uint32_t last_count = 0;
+    auto last_change = std::chrono::steady_clock::now();
 
-    // Usamos listener_.samples que es lo que definiste en el .h
-    while (listener_.samples < n_muestras)
+    while (listener_.samples < expected)
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+        uint32_t current = listener_.samples;
+        auto now = std::chrono::steady_clock::now();
+        if (current != last_count)
+        {
+            last_count = current;
+            last_change = now;
+        }
+        else if (current > 0 &&
+                std::chrono::duration_cast<std::chrono::seconds>(now - last_change).count()
+                >= static_cast<int64_t>(idle_timeout_s))
+        {
+            std::cerr << "[Subscriber] Sin muestras nuevas durante " << idle_timeout_s
+                      << " s; se cierra la corrida." << std::endl;
+            break;
+        }
     }
 
-    std::cerr << "[Subscriber] ¡Prueba completada con éxito!" << std::endl;
-    std::cerr << "[Subscriber] Total recibidas: " << listener_.samples << std::endl;
+    std::cout << std::flush;
+    std::cerr << "[Subscriber] Total recibidas: " << listener_.samples
+              << " de " << expected << " esperadas." << std::endl;
 }

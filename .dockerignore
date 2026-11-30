@@ -11,5 +11,7 @@ build/
 resultados_latencia/
 resultados_recursos/
 resultados_recursos_pi/
+resultados/
+ptp/logs/
 venv/
 .git/

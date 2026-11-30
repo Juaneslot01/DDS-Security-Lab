@@ -28,6 +28,8 @@
 #include <fastdds/dds/subscriber/DataReaderListener.hpp>
 #include <fastdds/dds/subscriber/Subscriber.hpp>
 
+#include <atomic>
+#include <cstdint>
 #include <string>
 
 class payloadSubscriber
@@ -52,7 +54,15 @@ public:
      */
     bool init(const std::string& escenario = "none");
 
-    void run();
+    /**
+     * @brief Espera la llegada de las muestras y termina.
+     *
+     * Termina cuando se reciben @p expected muestras o cuando pasan
+     * @p idle_timeout_s segundos sin recibir ninguna (después de la primera).
+     * Así, los mensajes perdidos no dejan el proceso colgado y quedan
+     * registrados como huecos en los números de secuencia.
+     */
+    void run(uint32_t expected = 11000, uint32_t idle_timeout_s = 10);
 
 private:
 
@@ -78,7 +88,7 @@ private:
                 const eprosima::fastdds::dds::SubscriptionMatchedStatus& info) override;
 
         int matched = 0;
-        uint32_t samples = 0;
+        std::atomic<uint32_t> samples{0};
     }
     listener_;
 };

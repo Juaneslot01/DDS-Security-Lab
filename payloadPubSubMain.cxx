@@ -76,7 +76,7 @@ static void print_usage(const char* program_name)
         << "\n"
         << "Uso:\n"
         << "  " << program_name << " publisher [muestras] [bytes] [espera_us] [escenario]\n"
-        << "  " << program_name << " subscriber [escenario]\n"
+        << "  " << program_name << " subscriber [escenario] [esperadas] [timeout_s]\n"
         << "\n"
         << "Argumentos (todos opcionales, con valores por defecto):\n"
         << "  muestras   Número de mensajes a enviar           [defecto: 1000]\n"
@@ -249,12 +249,16 @@ int main(int argc, char** argv)
                 return 1;
             }
 
-            std::cerr << "[Subscriber] Listo. Escuchando en 'payloadTopic'...\n"
-                      << "[Subscriber] Salida CSV → SeqNum,PayloadSize(bytes),Latency(µs)\n\n";
+            // Número de muestras esperadas y tiempo máximo sin recibir muestras
+            uint32_t esperadas = (argc > 3) ? std::stoul(argv[3]) : 11000u;
+            uint32_t timeout_s = (argc > 4) ? std::stoul(argv[4]) : 10u;
 
-            // Bucle principal del suscriptor: bloquea hasta que el usuario
-            // pulse Enter (la lógica de recepción ocurre en el listener).
-            mysub.run();
+            std::cerr << "[Subscriber] Listo. Escuchando en 'payloadTopic'...\n"
+                      << "[Subscriber] Salida CSV → SeqNum,PayloadBytes,Tx_us,Rx_us,Latency_us\n\n";
+
+            // Bucle principal: termina al recibir todas las muestras o tras
+            // timeout_s segundos sin muestras nuevas (la recepción ocurre en el listener).
+            mysub.run(esperadas, timeout_s);
 
             break;
         }

@@ -31,10 +31,12 @@ La diferencia entre `encrypt` y `access` es únicamente la verificación de perm
 
 ## **Implementación Técnica**
 
-* **Latencia unidireccional (extremo a extremo, a nivel de aplicación):** el publicador toma una marca de tiempo con `std::chrono::high_resolution_clock` justo antes de `writer_->write()` y la inserta en el mensaje; el suscriptor toma otra al recibirlo en `on_data_available()`. La diferencia incluye serialización, protección criptográfica en el emisor, transporte por la red, verificación/descifrado en el receptor y deserialización. Como las dos marcas de tiempo provienen de **relojes distintos**, la medición depende de que ambos equipos estén sincronizados (PTP); el desfase residual entre relojes se suma directamente a la latencia medida.
-* **Modo de publicación síncrono:** el DataWriter usa `SYNCHRONOUS_PUBLISH_MODE`, de modo que `write()` no retorna hasta entregar el mensaje a la pila de red.
-* **Monitoreo de recursos:** `monitor_recursos.sh` registra en la Raspberry Pi, aproximadamente una vez por segundo, CPU y memoria del contenedor publicador (`docker stats`), frecuencia del procesador y temperatura (`vcgencmd`).
-* **Validación preventiva:** el código C++ verifica la existencia de los certificados y documentos firmados antes de crear el participante DDS.
+* **Latencia unidireccional (extremo a extremo, a nivel de aplicación):** el publicador toma una marca de tiempo con `std::chrono::high_resolution_clock` justo antes de `writer_->write()` y la inserta en el mensaje; el suscriptor toma otra en `on_data_available()`. La diferencia incluye serialización, protección criptográfica en la Pi, transporte, verificación/descifrado en el PC y deserialización. En Linux, `high_resolution_clock` es `CLOCK_REALTIME`, el reloj que sincroniza PTP en cada host (los contenedores comparten el reloj del host). El desfase residual entre relojes se suma a la latencia, por eso se registra el estado de PTP durante toda la campaña.
+* **Salida del suscriptor:** `SeqNum,PayloadBytes,Tx_us,Rx_us,Latency_us`. La latencia se calcula con signo: un valor negativo delata un problema de sincronización en lugar de ocultarse. Los huecos en `SeqNum` son mensajes perdidos.
+* **Modo de publicación síncrono:** el DataWriter usa `SYNCHRONOUS_PUBLISH_MODE`; `write()` no retorna hasta entregar el mensaje a la pila de red.
+* **Interfaz de red única:** con la variable `DDS_INTERFACE_IP`, Fast DDS usa solo el transporte UDPv4 sobre la IP del enlace directo (sin Wi-Fi, `docker0` ni memoria compartida).
+* **Monitoreo de recursos:** `monitor_recursos.py` lee en la Pi los contadores del cgroup del contenedor publicador (~5 muestras por segundo): CPU en % de un núcleo, RAM en MiB, frecuencia y temperatura del SoC.
+* **Sincronización:** PTP (linuxptp) con el PC como maestro y la Pi como esclavo, con timestamping por software (la Pi 4 no lo tiene por hardware). El registro de `ptp4l` se guarda con marcas de tiempo para cruzarlo con cada corrida.
 
 ## **Gestión de Material Criptográfico**
 
@@ -42,16 +44,13 @@ La diferencia entre `encrypt` y `access` es únicamente la verificación de perm
 * Se generan localmente con `generate_security_artifacts.sh` y se montan en los contenedores en **solo lectura** al ejecutar (`-v ./security:/app/security:ro`).
 * Una versión anterior de este repositorio publicó claves privadas de laboratorio. Esas credenciales se consideran comprometidas: se eliminaron del historial de Git, se generó una CA nueva y no deben reutilizarse.
 
-## **Requisitos del Sistema**
+## **Requisitos**
 
-Toda la compilación y ejecución se realiza en contenedores, por lo que no es necesario instalar Fast DDS en los equipos. Se requiere:
+* PC con Linux nativo y Raspberry Pi 4 con Ubuntu Server, unidos por un cable Ethernet directo.
+* Docker, linuxptp, git y rsync en ambos equipos; Python 3 en el PC para el análisis.
+* SSH sin contraseña del PC a la Pi.
 
-1. **Docker** en el PC y en la Raspberry Pi.
-2. **SSH** sin contraseña desde el PC hacia la Raspberry Pi (`ssh-copy-id pi@10.0.0.2`).
-3. **Sincronización PTP** entre ambos equipos (ver sección siguiente).
-4. **Python 3** en el PC (solo para el análisis en `results.ipynb`).
-
-> El PC debe ejecutar Linux nativo: en Docker Desktop (macOS/Windows) `--net=host` y `--cpuset-cpus` no se comportan igual.
+> En Docker Desktop (macOS/Windows) `--net=host` y `--cpuset-cpus` no se comportan igual que en Linux, por lo que el PC debe ejecutar Linux.
 
 ### **Versiones utilizadas**
 
@@ -70,53 +69,29 @@ Para obtener las versiones de la imagen:
 docker run --rm dds-lab bash -c "dpkg -l | grep -E 'fastrtps|fastcdr|libssl-dev' ; openssl version"
 ```
 
-## **Instrucciones de Ejecución**
+## **Instalación y ejecución**
 
-### **1. Preparar los equipos**
-En ambos equipos, para reducir la variabilidad durante las mediciones:
-```bash
-sudo systemctl stop unattended-upgrades apt-daily.timer apt-daily-upgrade.timer snapd.service
-echo "performance" | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
-```
+La guía completa, desde una Raspberry Pi con Ubuntu Server recién instalado hasta la campaña respaldada, está en [`docs/GUIA_EJECUCION.md`](docs/GUIA_EJECUCION.md). Resumen:
 
-### **2. Generar los artefactos de seguridad**
-En la raíz del proyecto, en el PC:
 ```bash
+# PC: generar PKI y copiarla a la Pi
 bash generate_security_artifacts.sh
-```
-Copia la misma PKI a la Raspberry Pi (ambos nodos deben compartir la CA):
-```bash
-rsync -av security/ pi@10.0.0.2:/home/pi/DDS-Security-Lab/security/
-```
-Estos archivos no se copian a la imagen: se montan en solo lectura al ejecutar los contenedores.
+./scripts/sincronizar_seguridad.sh
 
-### **3. Construir la imagen (Docker)**
-En ambas máquinas:
-```bash
+# PC y Pi: imagen
 docker build -t dds-lab .
+
+# PC y Pi, en cada sesión
+sudo ./scripts/preparar_host.sh
+sudo ./ptp/iniciar_ptp.sh master <iface_pc>    # en el PC
+sudo ./ptp/iniciar_ptp.sh slave eth0           # en la Pi
+
+# PC: prueba corta y campaña
+./run_benchmark.sh --prueba
+./run_benchmark.sh
 ```
 
-### **4. Ejecutar los benchmarks**
-Desde la raíz del proyecto en el PC, ejecuta un script por escenario. Cada uno realiza 30 corridas por cada tamaño de payload (256 B, 1 KB y 16 KB), con 11 000 mensajes por corrida, calentamiento previo y enfriamiento entre corridas:
-```bash
-./run_none.sh
-./run_auth.sh
-./run_encrypt.sh
-./run_access.sh
-```
-Los resultados quedan en:
-* `resultados_latencia/Latencia_<escenario>_<payload>B_run<i>.csv` (PC)
-* `resultados_recursos_pi/Recursos_<escenario>_<payload>B_run<i>.csv` (copiados desde la Pi)
-
-> Haz una copia de respaldo de estos CSV fuera del equipo (por ejemplo, en la nube) al terminar cada escenario.
-
-### **5. Análisis**
-```bash
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-jupyter notebook results.ipynb
-```
+Toda la configuración del experimento (IPs, usuario, interfaces, corridas, payloads, orden aleatorio) está en `lab.conf`.
 
 ## **Estructura del Proyecto**
 
@@ -125,8 +100,13 @@ jupyter notebook results.ipynb
 - `payload.idl`: tipo de datos (número de secuencia, marca de tiempo y carga útil variable).
 - `security/SecurityConfig.cxx`: configuración de los plugins de seguridad y validación de archivos.
 - `security/xml/`: documentos de gobernanza y permisos (sin firmar).
+- `network/NetworkConfig.cxx`: restricción del tráfico DDS a la interfaz del laboratorio.
 - `generate_security_artifacts.sh`: generación de la PKI (RSA-2048) y firma S/MIME de los XML.
-- `run_<escenario>.sh`: orquestación de las corridas de cada escenario.
-- `monitor_recursos.sh`: captura de métricas en la Raspberry Pi.
-- `results.ipynb`: procesamiento de datos y gráficas.
+- `lab.conf`: configuración del experimento.
+- `run_benchmark.sh`: orquestador de la campaña (se ejecuta en el PC).
+- `monitor_recursos.py`: monitor de recursos en la Raspberry Pi.
+- `ptp/`: configuración de ptp4l y scripts para arrancarlo y revisar la sincronización.
+- `scripts/`: preparación de los equipos y copia de la PKI a la Pi.
+- `results.ipynb`: análisis por corrida, intervalos de confianza y pruebas estadísticas.
 - `Dockerfile`: entorno reproducible basado en Ubuntu 22.04 y Fast DDS (ROS 2 Humble).
+- `docs/GUIA_EJECUCION.md`: guía paso a paso.

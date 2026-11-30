@@ -23,6 +23,7 @@
 #include "payloadPublisher.h"
 #include "payloadPubSubTypes.h"
 #include "security/SecurityConfig.h"
+#include "network/NetworkConfig.h"
 
 #include <fastdds/dds/domain/DomainParticipantFactory.hpp>
 #include <fastdds/dds/publisher/Publisher.hpp>
@@ -74,6 +75,9 @@ bool payloadPublisher::init(const std::string& escenario)
     // -------------------------------------------------------------------------
     DomainParticipantQos pqos;
     pqos.name("PayloadPublisher");
+
+    // Restringir el tráfico a la interfaz del enlace directo (DDS_INTERFACE_IP)
+    network::configure_interface(pqos);
 
     try
     {

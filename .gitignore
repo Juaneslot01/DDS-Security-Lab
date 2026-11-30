@@ -5,8 +5,11 @@ obj/
 payload
 
 # Resultados de experimentos
+resultados/
 resultados_latencia/
 resultados_recursos/
+resultados_recursos_pi/
+ptp/logs/
 *.log
 *.csv
 *.png
@@ -33,3 +36,7 @@ security/signed/
 *.key
 *.csr
 *.p7s
+
+# Python
+__pycache__/
+.ipynb_checkpoints/

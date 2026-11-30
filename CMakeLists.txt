@@ -74,6 +74,7 @@ add_executable(payload
     payloadSubscriber.cxx
     payloadPubSubMain.cxx
     security/SecurityConfig.cxx         # Plugins: PKI-DH, Access-Permissions, AES-GCM-GMAC
+    network/NetworkConfig.cxx           # Restricción del tráfico a la interfaz del laboratorio
 )
 
 # El ejecutable necesita ver los headers desde la raíz del proyecto.
