@@ -115,6 +115,17 @@ if [[ ! -f "${OUT}/metadata/versiones.txt" ]]; then
         pi "uname -a; tr -d '\\0' < /proc/device-tree/model; echo; grep MemTotal /proc/meminfo; docker --version; ptp4l -v 2>&1 | head -n1 | sed 's/^/linuxptp /'; grep -m1 Features /proc/cpuinfo"
         echo "Imagen (Pi):"
         pi "docker run --rm ${IMAGEN} dpkg-query -W -f='\${Package} \${Version}\n' ros-humble-fastrtps ros-humble-fastcdr libssl-dev; docker run --rm ${IMAGEN} openssl version"
+        echo
+        echo "### Ajustes de medición (PC, ${PC_IFACE})"
+        cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null | sed 's/^/governor /'
+        command -v cpupower >/dev/null && cpupower idle-info 2>/dev/null | grep -E "^(POLL|C[0-9]+)"
+        ethtool -c "$PC_IFACE" 2>/dev/null | grep -E "^(rx-usecs|rx-frames|tx-frames):"
+        ethtool --show-eee "$PC_IFACE" 2>/dev/null | grep -i "EEE status"
+        echo "### Ajustes de medición (Pi, ${PI_IFACE})"
+        pi "cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor | sed 's/^/governor /'; ethtool -c ${PI_IFACE} 2>/dev/null | grep -E '^(rx-usecs|rx-frames|tx-frames):'; ethtool --show-eee ${PI_IFACE} 2>/dev/null | grep -i 'EEE status'"
+        echo "### PTP (esclavo, últimos 60 s antes de empezar)"
+        pi "cd ${DIR_PI} && ./ptp/estado_ptp.sh 60 | tail -n 1"
+        echo
     } > "${OUT}/metadata/versiones.txt" 2>&1
 fi
 

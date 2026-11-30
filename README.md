@@ -82,7 +82,7 @@ bash generate_security_artifacts.sh
 docker build -t dds-lab .
 
 # PC y Pi, en cada sesión
-sudo ./scripts/preparar_host.sh
+sudo ./scripts/preparar_host.sh <iface>                # enp42s0 en el PC, eth0 en la Pi
 sudo ./ptp/iniciar_ptp.sh master <iface_pc>    # en el PC
 sudo ./ptp/iniciar_ptp.sh slave eth0           # en la Pi
 
